@@ -1,0 +1,12 @@
+{
+  "name": "e2e-messenger",
+  "version": "1.0.0",
+  "description": "End-to-end encrypted messenger using Web Crypto API",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

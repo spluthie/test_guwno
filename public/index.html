@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>E2E Messenger</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+
+    <!-- ── Connection screen ── -->
+    <section id="connect-section">
+      <div class="logo">
+        <span class="lock-icon">&#x1F512;</span>
+        <h1>E2E Messenger</h1>
+        <p class="subtitle">End-to-end encrypted &middot; zero server knowledge</p>
+      </div>
+      <div class="connect-form">
+        <input id="room-input" type="text" placeholder="Room code" maxlength="64" autocomplete="off" spellcheck="false" />
+        <button id="connect-btn">Connect</button>
+      </div>
+      <p class="hint">Share the same room code with the person you want to chat with.</p>
+    </section>
+
+    <!-- ── Chat screen ── -->
+    <section id="chat-section" hidden>
+      <header class="chat-header">
+        <div class="header-left">
+          <span id="room-label" class="room-label"></span>
+        </div>
+        <div class="header-right">
+          <div id="status-line" class="status-line pending">
+            <span id="status-icon" class="status-dot"></span>
+            <span id="status-text">Waiting for peer&hellip;</span>
+          </div>
+          <div id="fingerprint-line" class="fingerprint-line" hidden>
+            <span class="fp-label">Safety #</span>
+            <code id="fingerprint-value"></code>
+          </div>
+        </div>
+      </header>
+
+      <div id="messages" role="log" aria-live="polite"></div>
+
+      <footer class="chat-footer">
+        <input id="msg-input" type="text" placeholder="Type a message&hellip;" autocomplete="off" spellcheck="true" disabled />
+        <button id="send-btn" disabled>Send</button>
+      </footer>
+    </section>
+
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
