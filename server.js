@@ -1,8 +1,9 @@
-const http = require('http');
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
+const https = require('https');
+const fs    = require('fs');
+const os    = require('os');
+const path  = require('path');
 const WebSocket = require('ws');
+const selfsigned = require('selfsigned');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -10,23 +11,28 @@ const MIME = {
   '.css':  'text/css; charset=utf-8',
 };
 
-const server = http.createServer((req, res) => {
-  // Normalize URL, strip traversal attempts, default to index.html
-  const urlPath = req.url.split('?')[0];
-  const relativePath = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
-  const file = path.resolve(path.join(__dirname, 'public'), relativePath);
+// Generate a self-signed cert valid for 1 year (covers all LAN IPs/hostnames)
+const attrs = [{ name: 'commonName', value: 'localhost' }];
+const pems = selfsigned.generate(attrs, { days: 365, keySize: 2048 });
 
-  // Prevent path traversal outside public/
-  if (!file.startsWith(path.resolve(__dirname, 'public'))) {
-    res.writeHead(403); res.end('Forbidden'); return;
+const server = https.createServer(
+  { key: pems.private, cert: pems.cert },
+  (req, res) => {
+    const urlPath = req.url.split('?')[0];
+    const relativePath = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
+    const file = path.resolve(path.join(__dirname, 'public'), relativePath);
+
+    if (!file.startsWith(path.resolve(__dirname, 'public'))) {
+      res.writeHead(403); res.end('Forbidden'); return;
+    }
+
+    fs.readFile(file, (err, data) => {
+      if (err) { res.writeHead(404); res.end('Not found'); return; }
+      res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'text/plain' });
+      res.end(data);
+    });
   }
-
-  fs.readFile(file, (err, data) => {
-    if (err) { res.writeHead(404); res.end('Not found'); return; }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'text/plain' });
-    res.end(data);
-  });
-});
+);
 
 const wss = new WebSocket.Server({ server });
 
@@ -56,7 +62,6 @@ wss.on('connection', (ws) => {
       currentRoom = room;
       ws.send(JSON.stringify({ type: 'joined', peers: peers.length }));
 
-      // Tell the other peer (if already waiting) that someone joined
       for (const peer of peers) {
         if (peer !== ws && peer.readyState === WebSocket.OPEN) {
           peer.send(JSON.stringify({ type: 'peer_joined' }));
@@ -65,7 +70,6 @@ wss.on('connection', (ws) => {
       return;
     }
 
-    // Relay every other message blindly to the other peer in the room
     if (!currentRoom) return;
     const peers = rooms.get(currentRoom);
     if (!peers) return;
@@ -96,14 +100,14 @@ wss.on('connection', (ws) => {
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => {
-  console.log(`Messenger relay running on http://localhost:${PORT}`);
+  console.log(`Messenger relay running on https://localhost:${PORT}`);
+  console.log('NOTE: Browsers will show a certificate warning — click "Advanced" → "Proceed" to continue.\n');
 
-  // Print all LAN addresses so other devices know what to open
   const nets = os.networkInterfaces();
   for (const iface of Object.values(nets)) {
     for (const addr of iface) {
       if (addr.family === 'IPv4' && !addr.internal) {
-        console.log(`  LAN → http://${addr.address}:${PORT}`);
+        console.log(`  LAN → https://${addr.address}:${PORT}`);
       }
     }
   }

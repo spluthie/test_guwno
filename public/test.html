@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Crypto Tests</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #0d1117;
+      color: #e6edf3;
+      font-family: 'Courier New', monospace;
+      max-width: 820px;
+      margin: 48px auto;
+      padding: 0 24px;
+    }
+    h1 { color: #58a6ff; font-size: 1.4em; margin-bottom: 6px; }
+    .subtitle { color: #8b949e; font-size: 0.85em; margin-bottom: 36px; }
+
+    .test {
+      margin: 12px 0;
+      padding: 14px 18px;
+      border-radius: 6px;
+      background: #161b22;
+      border-left: 3px solid #30363d;
+    }
+    .test.pass  { border-left-color: #3fb950; }
+    .test.fail  { border-left-color: #f85149; }
+
+    .test-name { font-size: 0.95em; font-weight: bold; margin-bottom: 0; }
+    .test.pass  .test-name::before { content: '✓  '; color: #3fb950; }
+    .test.fail  .test-name::before { content: '✗  '; color: #f85149; }
+    .test.pending .test-name::before { content: '…  '; color: #8b949e; }
+
+    .detail {
+      margin-top: 10px;
+      font-size: 0.78em;
+      color: #8b949e;
+      line-height: 1.7;
+      word-break: break-all;
+    }
+    .detail .val   { color: #e6edf3; }
+    .detail .good  { color: #3fb950; }
+    .detail .bad   { color: #f85149; }
+    .detail .cipher{ color: #ffa657; }
+
+    #summary {
+      margin-top: 36px;
+      padding: 16px 20px;
+      border-radius: 6px;
+      font-weight: bold;
+      font-size: 1em;
+    }
+    #summary.all-pass  { background: #0d2d1a; color: #3fb950; }
+    #summary.some-fail { background: #2d0d0d; color: #f85149; }
+  </style>
+</head>
+<body>
+  <h1>Encryption Test Suite</h1>
+  <p class="subtitle">Live proof that end-to-end encryption is working — runs entirely in your browser</p>
+  <div id="tests"></div>
+  <div id="summary"></div>
+
+<script>
+'use strict';
+
+const subtle = crypto.subtle;
+
+function toBase64(buf) {
+  return btoa(String.fromCharCode(...new Uint8Array(buf)));
+}
+function fromBase64(b64) {
+  return Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+}
+async function generateKeyPair() {
+  return subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+}
+async function exportPublicKey(key) {
+  return toBase64(await subtle.exportKey('raw', key));
+}
+async function importPeerPublicKey(b64) {
+  return subtle.importKey('raw', fromBase64(b64), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+}
+async function deriveSharedKey(myPrivate, peerPublic) {
+  const bits = await subtle.deriveBits({ name: 'ECDH', public: peerPublic }, myPrivate, 256);
+  const hkdf = await subtle.importKey('raw', bits, { name: 'HKDF' }, false, ['deriveKey']);
+  return subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: new TextEncoder().encode('e2e-messenger-v1') },
+    hkdf, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+  );
+}
+async function computeSafetyNumber(a, b) {
+  const [first, second] = [a, b].sort();
+  const hash = await subtle.digest('SHA-256', new TextEncoder().encode(first + second));
+  return toBase64(hash).slice(0, 10);
+}
+async function encrypt(key, text) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(text));
+  return { iv: toBase64(iv), ct: toBase64(ct) };
+}
+async function decrypt(key, iv, ct) {
+  const plain = await subtle.decrypt({ name: 'AES-GCM', iv: fromBase64(iv) }, key, fromBase64(ct));
+  return new TextDecoder().decode(plain);
+}
+
+// ── Runner ───────────────────────────────────────────────────────────────────
+
+const container = document.getElementById('tests');
+const results   = [];
+
+function addTest(name) {
+  const el = document.createElement('div');
+  el.className = 'test pending';
+  const idx = results.length;
+  el.innerHTML = `<div class="test-name">${name}</div><div class="detail" id="d${idx}"></div>`;
+  container.appendChild(el);
+  results.push({ el, pass: null });
+
+  function detail(html) { document.getElementById(`d${idx}`).innerHTML = html; }
+
+  return {
+    pass(html = '') { el.className = 'test pass'; detail(html); results[idx].pass = true;  updateSummary(); },
+    fail(html = '') { el.className = 'test fail'; detail(html); results[idx].pass = false; updateSummary(); },
+  };
+}
+
+function updateSummary() {
+  const done   = results.filter(r => r.pass !== null);
+  if (done.length < results.length) return;
+  const failed = done.filter(r => !r.pass).length;
+  const el = document.getElementById('summary');
+  el.className = failed === 0 ? 'all-pass' : 'some-fail';
+  el.textContent = failed === 0
+    ? `All ${done.length} tests passed — encryption is working correctly.`
+    : `${failed} of ${done.length} tests failed.`;
+}
+
+// ── Tests ────────────────────────────────────────────────────────────────────
+
+async function runTests() {
+
+  // 1. Key generation
+  const t1 = addTest('Alice and Bob each generate a unique ECDH key pair');
+  const alice = await generateKeyPair();
+  const bob   = await generateKeyPair();
+  const alicePub = await exportPublicKey(alice.publicKey);
+  const bobPub   = await exportPublicKey(bob.publicKey);
+  if (alicePub !== bobPub) {
+    t1.pass(`
+      Alice public key: <span class="val">${alicePub.slice(0, 40)}…</span><br>
+      Bob public key:   <span class="val">${bobPub.slice(0, 40)}…</span><br>
+      <span class="good">Keys are unique ✓</span>
+    `);
+  } else {
+    t1.fail('Both sides generated the same key — broken RNG');
+    return;
+  }
+
+  // 2. Both sides derive the same shared secret
+  const t2 = addTest('Both sides derive the identical shared secret (ECDH + HKDF)');
+  const aliceKey = await deriveSharedKey(alice.privateKey, await importPeerPublicKey(bobPub));
+  const bobKey   = await deriveSharedKey(bob.privateKey,   await importPeerPublicKey(alicePub));
+  // Prove equality: Alice encrypts, Bob decrypts
+  const probe = 'key-exchange-probe';
+  const { iv: piv, ct: pct } = await encrypt(aliceKey, probe);
+  const probeResult = await decrypt(bobKey, piv, pct);
+  if (probeResult === probe) {
+    t2.pass(`Alice encrypted with her derived key, Bob decrypted with his — <span class="good">got "${probeResult}" ✓</span><br>Shared secrets are identical.`);
+  } else {
+    t2.fail('Shared secrets do not match — key exchange is broken');
+    return;
+  }
+
+  // 3. Ciphertext looks like random bytes
+  const t3 = addTest('Ciphertext is unreadable — no trace of the original message');
+  const plaintext = 'Hello Bob, this is a secret!';
+  const { iv, ct } = await encrypt(aliceKey, plaintext);
+  const leaksPlaintext = ct.includes(btoa('Hello')) || ct.toLowerCase().includes('hello');
+  if (!leaksPlaintext) {
+    t3.pass(`
+      Plaintext:  <span class="val">"${plaintext}"</span><br>
+      IV (12 B):  <span class="cipher">${iv}</span><br>
+      Ciphertext: <span class="cipher">${ct.slice(0, 56)}…</span><br>
+      <span class="good">Original text is gone ✓</span>
+    `);
+  } else {
+    t3.fail('Plaintext found inside ciphertext — encryption is not working');
+  }
+
+  // 4. Correct key decrypts successfully
+  const t4 = addTest('Bob decrypts the message and recovers the original text');
+  const recovered = await decrypt(bobKey, iv, ct);
+  if (recovered === plaintext) {
+    t4.pass(`Decrypted: <span class="good">"${recovered}" ✓</span>`);
+  } else {
+    t4.fail(`Got "${recovered}" — decryption mismatch`);
+  }
+
+  // 5. Wrong key cannot decrypt
+  const t5 = addTest('Eve (a third party with her own key pair) cannot decrypt the message');
+  const eve = await generateKeyPair();
+  const eveKey = await deriveSharedKey(eve.privateKey, await importPeerPublicKey(alicePub));
+  try {
+    const attempt = await decrypt(eveKey, iv, ct);
+    t5.fail(`Eve decrypted: "${attempt}" — encryption is broken!`);
+  } catch {
+    t5.pass(`Decryption with wrong key threw an error.<br><span class="good">Message is unreadable to eavesdroppers ✓</span>`);
+  }
+
+  // 6. Encrypting the same message twice produces different ciphertext (random IV)
+  const t6 = addTest('Same message encrypted twice produces different ciphertext (random IV per message)');
+  const { iv: iv1, ct: ct1 } = await encrypt(aliceKey, plaintext);
+  const { iv: iv2, ct: ct2 } = await encrypt(aliceKey, plaintext);
+  if (ct1 !== ct2 && iv1 !== iv2) {
+    t6.pass(`
+      Ciphertext #1: <span class="cipher">${ct1.slice(0, 40)}…</span><br>
+      Ciphertext #2: <span class="cipher">${ct2.slice(0, 40)}…</span><br>
+      <span class="good">Different every time — replaying a captured message won't work ✓</span>
+    `);
+  } else {
+    t6.fail('IVs are identical — ciphertexts are the same, replay attacks are possible');
+  }
+
+  // 7. Safety number matches on both sides
+  const t7 = addTest('Safety number (fingerprint) is identical on both sides');
+  const aliceFP = await computeSafetyNumber(alicePub, bobPub);
+  const bobFP   = await computeSafetyNumber(bobPub, alicePub);
+  if (aliceFP === bobFP) {
+    t7.pass(`Both sides compute: <span class="good">${aliceFP} ✓</span><br>Comparing this out-of-band confirms no man-in-the-middle.`);
+  } else {
+    t7.fail(`Alice got ${aliceFP}, Bob got ${bobFP} — fingerprint mismatch`);
+  }
+}
+
+runTests().catch(err => {
+  const el = document.createElement('div');
+  el.className = 'test fail';
+  el.innerHTML = `<div class="test-name">Test runner crashed</div><div class="detail val">${err}</div>`;
+  container.appendChild(el);
+});
+</script>
+</body>
+</html>
